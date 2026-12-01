@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>One-Button Orbit</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; padding: 0; background: #050510; overflow: hidden; height: 100%; }
+  canvas { display: block; margin: 0 auto; }
+</style>
+</head>
+<body>
+<canvas id="game" width="1920" height="1080"></canvas>
+<script>
+'use strict';
+// One-Button Orbit — a tiny browser game built from one prompt.
+// One button (Space, click or tap) flips the rocket's orbit direction.
+// Dodge the asteroids, grab the stars. Three lives.
+const params = new URLSearchParams(location.search);
+const AUTO = params.get('auto') === '1';
+const SEED = Number(params.get('seed') || 7);
+
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const W = 1920, H = 1080;
+const CX = W / 2, CY = H / 2 + 40;
+const ORBIT_R = 330, PLANET_R = 170;
+
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const rand = mulberry32(SEED);
+
+// Starfield, fixed for the session.
+const stars = [];
+for (let i = 0; i < 260; i++) {
+  stars.push({ x: rand() * W, y: rand() * H, r: 0.6 + rand() * 2.0, tw: rand() * Math.PI * 2 });
+}
+
+const state = {
+  mode: 'title', // title | playing | over
+  angle: -Math.PI / 2,
+  dir: 1,
+  speed: 1.45, // rad/s
+  score: 0,
+  lives: 3,
+  time: 0,
+  invuln: 0,
+  asteroids: [],
+  pickups: [],
+  spawnT: 0,
+  starT: 0,
+  flashes: [],
+};
+
+function angDiff(a, b) {
+  let d = a - b;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+function spawnAsteroid() {
+  const angle = state.angle + (rand() < 0.5 ? -1 : 1) * (1.2 + rand() * 2.4);
+  state.asteroids.push({
+    angle,
+    r: ORBIT_R + (rand() < 0.5 ? -1 : 1) * (90 + rand() * 130),
+    vr: (rand() < 0.5 ? -1 : 1) * (55 + rand() * 55),
+    size: 20 + rand() * 26,
+    spin: (rand() - 0.5) * 3,
+    rot: rand() * Math.PI * 2,
+  });
+}
+
+function spawnStar() {
+  state.pickups.push({ angle: rand() * Math.PI * 2, r: ORBIT_R, pulse: rand() * Math.PI * 2 });
+}
+
+function rocketPos() {
+  return { x: CX + Math.cos(state.angle) * ORBIT_R, y: CY + Math.sin(state.angle) * ORBIT_R };
+}
+
+function flip() {
+  if (state.mode === 'title') { state.mode = 'playing'; return; }
+  if (state.mode === 'over') { reset(); state.mode = 'playing'; return; }
+  state.dir *= -1;
+}
+
+function reset() {
+  state.angle = -Math.PI / 2;
+  state.dir = 1;
+  state.score = 0;
+  state.lives = 3;
+  state.time = 0;
+  state.invuln = 0;
+  state.asteroids = [];
+  state.pickups = [];
+  state.spawnT = 0;
+  state.starT = 0;
+  state.flashes = [];
+  spawnStar();
+}
+
+function hit() {
+  if (state.invuln > 0) return;
+  state.lives -= 1;
+  state.invuln = 2.0;
+  const p = rocketPos();
+  state.flashes.push({ x: p.x, y: p.y, t: 0 });
+  if (state.lives <= 0) state.mode = 'over';
+}
+
+function update(dt) {
+  if (state.mode !== 'playing') return;
+  state.time += dt;
+  if (state.invuln > 0) state.invuln -= dt;
+  state.angle += state.dir * state.speed * dt;
+  state.spawnT -= dt;
+  state.starT -= dt;
+  if (state.spawnT <= 0) { spawnAsteroid(); state.spawnT = 0.9 + rand() * 0.9; }
+  if (state.starT <= 0) { spawnStar(); state.starT = 1.4 + rand() * 1.2; }
+
+  const rp = rocketPos();
+  for (const a of state.asteroids) {
+    a.r += a.vr * dt;
+    a.rot += a.spin * dt;
+    const ax = CX + Math.cos(a.angle) * a.r;
+    const ay = CY + Math.sin(a.angle) * a.r;
+    const d = Math.hypot(ax - rp.x, ay - rp.y);
+    if (d < a.size + 14) hit();
+  }
+  state.asteroids = state.asteroids.filter((a) => a.r > 40 && a.r < 900);
+  for (const s of state.pickups) {
+    s.pulse += dt * 4;
+    if (Math.abs(angDiff(s.angle, state.angle)) < 0.10) {
+      state.score += 1;
+      s.taken = true;
+    }
+  }
+  state.pickups = state.pickups.filter((s) => !s.taken);
+  for (const f of state.flashes) f.t += dt;
+  state.flashes = state.flashes.filter((f) => f.t < 0.6);
+
+  if (AUTO) autopilot();
+}
+
+function autopilot() {
+  // Flip when an asteroid is closing on the ring just ahead of the rocket.
+  const rp = rocketPos();
+  let danger = null;
+  let dangerScore = Infinity;
+  for (const a of state.asteroids) {
+    const ahead = angDiff(a.angle, state.angle) * state.dir;
+    if (ahead > 0.05 && ahead < 1.1) {
+      const ringGap = Math.abs(a.r - ORBIT_R);
+      const score = ahead * 220 + ringGap;
+      if (score < dangerScore) { dangerScore = score; danger = a; }
+    }
+  }
+  if (danger && Math.abs(danger.r - ORBIT_R) < 150) {
+    state.dir *= -1;
+    return;
+  }
+  // Otherwise drift toward the nearest star.
+  let best = null;
+  let bestD = Infinity;
+  for (const s of state.pickups) {
+    const d = Math.abs(angDiff(s.angle, state.angle));
+    if (d < bestD) { bestD = d; best = s; }
+  }
+  if (best && bestD > 0.25 && angDiff(best.angle, state.angle) * state.dir < 0) {
+    state.dir *= -1;
+  }
+}
+
+function drawPlanet() {
+  const g = ctx.createRadialGradient(CX - 50, CY - 60, 30, CX, CY, PLANET_R);
+  g.addColorStop(0, '#7dd3fc');
+  g.addColorStop(0.45, '#2563eb');
+  g.addColorStop(1, '#1e1b4b');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(CX, CY, PLANET_R, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(125, 211, 252, 0.5)';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(CX, CY, PLANET_R, 0, Math.PI * 2);
+  ctx.stroke();
+  // Orbit ring.
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+  ctx.lineWidth = 2;
+  ctx.setLineDash([4, 14]);
+  ctx.beginPath();
+  ctx.arc(CX, CY, ORBIT_R, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+}
+
+function drawRocket() {
+  const p = rocketPos();
+  const heading = state.angle + (state.dir > 0 ? Math.PI / 2 : -Math.PI / 2);
+  ctx.save();
+  ctx.translate(p.x, p.y);
+  ctx.rotate(heading);
+  if (state.invuln > 0 && Math.floor(state.time * 12) % 2 === 0) ctx.globalAlpha = 0.35;
+  ctx.fillStyle = '#f8fafc';
+  ctx.beginPath();
+  ctx.moveTo(26, 0);
+  ctx.lineTo(-16, -13);
+  ctx.lineTo(-8, 0);
+  ctx.lineTo(-16, 13);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#f97316';
+  ctx.beginPath();
+  ctx.moveTo(-8, 0);
+  ctx.lineTo(-24 - Math.random() * 10, -7);
+  ctx.lineTo(-24 - Math.random() * 10, 7);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawAsteroid(a) {
+  const x = CX + Math.cos(a.angle) * a.r;
+  const y = CY + Math.sin(a.angle) * a.r;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(a.rot);
+  ctx.fillStyle = '#78716c';
+  ctx.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const an = (i / 8) * Math.PI * 2;
+    const rr = a.size * (0.8 + 0.25 * Math.sin(i * 2.7 + a.rot));
+    if (i === 0) ctx.moveTo(Math.cos(an) * rr, Math.sin(an) * rr);
+    else ctx.lineTo(Math.cos(an) * rr, Math.sin(an) * rr);
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = '#44403c';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawStar(s) {
+  const x = CX + Math.cos(s.angle) * s.r;
+  const y = CY + Math.sin(s.angle) * s.r;
+  const r = 13 + Math.sin(s.pulse) * 4;
+  ctx.fillStyle = '#facc15';
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const an = (i / 10) * Math.PI * 2 - Math.PI / 2;
+    const rr = i % 2 === 0 ? r : r * 0.45;
+    if (i === 0) ctx.moveTo(x + Math.cos(an) * rr, y + Math.sin(an) * rr);
+    else ctx.lineTo(x + Math.cos(an) * rr, y + Math.sin(an) * rr);
+  }
+  ctx.closePath();
+  ctx.fill();
+}
+
+function drawText(text, x, y, size, color, weight) {
+  ctx.font = `${weight || 700} ${size}px system-ui, sans-serif`;
+  ctx.fillStyle = color;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, x, y);
+}
+
+function draw() {
+  ctx.fillStyle = '#050510';
+  ctx.fillRect(0, 0, W, H);
+  const t = performance.now() / 1000;
+  for (const s of stars) {
+    ctx.globalAlpha = 0.35 + 0.3 * Math.sin(t * 1.5 + s.tw);
+    ctx.fillStyle = '#e2e8f0';
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  drawPlanet();
+  for (const s of state.pickups) drawStar(s);
+  for (const a of state.asteroids) drawAsteroid(a);
+  for (const f of state.flashes) {
+    ctx.globalAlpha = 1 - f.t / 0.6;
+    ctx.strokeStyle = '#ef4444';
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.arc(f.x, f.y, 20 + f.t * 90, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+  if (state.mode !== 'title') drawRocket();
+
+  // HUD.
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.font = '700 44px system-ui, sans-serif';
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillText('SCORE ' + state.score, 60, 48);
+  ctx.fillStyle = '#f87171';
+  ctx.fillText('♥'.repeat(Math.max(0, state.lives)) + '♡'.repeat(Math.max(0, 3 - state.lives)), 60, 104);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = '600 34px system-ui, sans-serif';
+  ctx.fillText(state.time.toFixed(1) + 's', W - 60, 52);
+
+  if (state.mode === 'title') {
+    ctx.fillStyle = 'rgba(5, 5, 16, 0.55)';
+    ctx.fillRect(0, 0, W, H);
+    drawText('ONE-BUTTON ORBIT', W / 2, 300, 110, '#f8fafc', 800);
+    drawText('a tiny game built from one prompt', W / 2, 400, 44, '#7dd3fc', 600);
+    drawText('SPACE / CLICK / TAP — flip orbit', W / 2, 540, 52, '#facc15', 700);
+    drawText('dodge the asteroids · grab the stars', W / 2, 610, 52, '#e2e8f0', 600);
+    drawText('press SPACE to start', W / 2, 760, 46, '#94a3b8', 600);
+  }
+  if (state.mode === 'over') {
+    ctx.fillStyle = 'rgba(5, 5, 16, 0.6)';
+    ctx.fillRect(0, 0, W, H);
+    drawText('GAME OVER', W / 2, 420, 110, '#f87171', 800);
+    drawText('score ' + state.score + ' · survived ' + state.time.toFixed(1) + 's', W / 2, 540, 52, '#f8fafc', 600);
+    drawText('press SPACE to play again', W / 2, 660, 46, '#94a3b8', 600);
+  }
+}
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  update(dt);
+  draw();
+  requestAnimationFrame(frame);
+}
+
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'Space' || e.code === 'Enter') { e.preventDefault(); flip(); }
+  if (e.code === 'KeyR' && state.mode === 'over') { reset(); state.mode = 'playing'; }
+});
+canvas.addEventListener('pointerdown', flip);
+reset();
+state.mode = 'title';
+if (AUTO) state.mode = 'playing';
+window.__ready = true;
+window.__state = state;
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
