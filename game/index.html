@@ -2,62 +2,83 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>One-Button Orbit</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<title>One-Button Orbit</title>
 <style>
-  html, body { margin: 0; padding: 0; background: #050510; overflow: hidden; height: 100%; }
-  canvas { display: block; margin: 0 auto; }
+  html, body { margin: 0; padding: 0; background: #050510; height: 100%; }
+  body { display: flex; flex-direction: column; align-items: center; justify-content: center; font-family: system-ui, sans-serif; color: #e8ecff; }
+  #wrap { position: relative; width: min(96vw, 960px); }
+  canvas { display: block; width: 100%; border-radius: 12px; background: #070718; }
+  #hud { position: absolute; top: 10px; left: 14px; right: 14px; display: flex; justify-content: space-between; font-size: 20px; font-weight: 700; text-shadow: 0 1px 4px #000; pointer-events: none; }
+  #msg { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; pointer-events: none; }
+  #msg h1 { margin: 0 0 8px; font-size: 34px; letter-spacing: 2px; }
+  #msg p { margin: 4px 0; font-size: 17px; opacity: .9; }
+  #flip { margin-top: 12px; padding: 14px 44px; font-size: 20px; font-weight: 800; letter-spacing: 2px; color: #101018; background: #ffd23f; border: none; border-radius: 999px; cursor: pointer; }
+  #flip:active { transform: scale(.96); }
+  #hint { margin-top: 10px; font-size: 14px; opacity: .65; }
 </style>
 </head>
 <body>
-<canvas id="game" width="1920" height="1080"></canvas>
+<div id="wrap">
+  <canvas id="game" width="960" height="600"></canvas>
+  <div id="hud"><span id="score">SCORE 0</span><span id="lives">♥♥♥</span></div>
+  <div id="msg"><h1>ONE-BUTTON ORBIT</h1><p>One button. One orbit. Don't hit the rocks.</p><p>Press SPACE, click, or tap FLIP to change direction.</p></div>
+</div>
+<button id="flip">FLIP</button>
+<p id="hint">Grab the stars &middot; dodge the asteroids &middot; 3 lives</p>
 <script>
-'use strict';
-// One-Button Orbit — a tiny browser game built from one prompt.
-// One button (Space, click or tap) flips the rocket's orbit direction.
-// Dodge the asteroids, grab the stars. Three lives.
-const params = new URLSearchParams(location.search);
-const AUTO = params.get('auto') === '1';
-const SEED = Number(params.get('seed') || 7);
+"use strict";
 
-const canvas = document.getElementById('game');
-const ctx = canvas.getContext('2d');
-const W = 1920, H = 1080;
-const CX = W / 2, CY = H / 2 + 40;
-const ORBIT_R = 330, PLANET_R = 170;
-
-function mulberry32(a) {
+// Seeded random, so every run opens with the same sky.
+function mulberry32(seed) {
+  let a = seed >>> 0;
   return function () {
-    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    a |= 0; a = (a + 0x6d2b79f5) | 0;
     let t = Math.imul(a ^ (a >>> 15), 1 | a);
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
-const rand = mulberry32(SEED);
+const rand = mulberry32(20261201);
 
-// Starfield, fixed for the session.
-const stars = [];
-for (let i = 0; i < 260; i++) {
-  stars.push({ x: rand() * W, y: rand() * H, r: 0.6 + rand() * 2.0, tw: rand() * Math.PI * 2 });
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const scoreEl = document.getElementById("score");
+const livesEl = document.getElementById("lives");
+const msgEl = document.getElementById("msg");
+const flipBtn = document.getElementById("flip");
+
+const W = canvas.width, H = canvas.height;
+const CX = W / 2, CY = H / 2 + 10;
+const ORBIT_R = 190;
+const ROCKET_R = 12;
+const ANGULAR_SPEED = 1.15; // radians per second around the ring
+const STAR_COUNT = 3;
+const ASTEROID_COUNT = 5;
+
+// ?auto=1 plays the game itself: the rocket flips on its own when a rock
+// gets in the way. Handy for watching it run hands-free.
+const params = new URLSearchParams(location.search);
+const AUTO = params.get("auto") === "1";
+
+let angle = -Math.PI / 2; // rocket starts at the top of the ring
+let direction = 1;        // 1 = clockwise, -1 = counter-clockwise
+let score = 0;
+let lives = 3;
+let mode = "ready";       // ready | playing | over
+let invuln = 0;           // seconds of post-hit shielding left
+let flipCooldown = 0;
+let elapsed = 0;
+let asteroids = [];
+let stars = [];
+
+// The backdrop sky, fixed for the whole game.
+const bgStars = [];
+for (let i = 0; i < 90; i++) {
+  bgStars.push({ x: rand() * W, y: rand() * H, r: 0.6 + rand() * 1.4, tw: rand() * Math.PI * 2 });
 }
 
-const state = {
-  mode: 'title', // title | playing | over
-  angle: -Math.PI / 2,
-  dir: 1,
-  speed: 1.45, // rad/s
-  score: 0,
-  lives: 3,
-  time: 0,
-  invuln: 0,
-  asteroids: [],
-  pickups: [],
-  spawnT: 0,
-  starT: 0,
-  flashes: [],
-};
-
+// Smallest signed angle from b back to a, in (-PI, PI].
 function angDiff(a, b) {
   let d = a - b;
   while (d > Math.PI) d -= Math.PI * 2;
@@ -65,291 +86,279 @@ function angDiff(a, b) {
   return d;
 }
 
+// A rock starts on a random edge and drifts across the playfield, aimed
+// loosely at the ring so it keeps crossing the rocket's path.
 function spawnAsteroid() {
-  const angle = state.angle + (rand() < 0.5 ? -1 : 1) * (1.2 + rand() * 2.4);
-  state.asteroids.push({
-    angle,
-    r: ORBIT_R + (rand() < 0.5 ? -1 : 1) * (90 + rand() * 130),
-    vr: (rand() < 0.5 ? -1 : 1) * (55 + rand() * 55),
-    size: 20 + rand() * 26,
-    spin: (rand() - 0.5) * 3,
+  const edge = Math.floor(rand() * 4);
+  let x, y;
+  if (edge === 0) { x = rand() * W; y = -30; }
+  else if (edge === 1) { x = W + 30; y = rand() * H; }
+  else if (edge === 2) { x = rand() * W; y = H + 30; }
+  else { x = -30; y = rand() * H; }
+  const tx = CX + (rand() * 2 - 1) * ORBIT_R;
+  const ty = CY + (rand() * 2 - 1) * ORBIT_R;
+  const dx = tx - x, dy = ty - y;
+  const len = Math.hypot(dx, dy) || 1;
+  const speed = 55 + rand() * 85;
+  return {
+    x, y,
+    vx: dx / len * speed,
+    vy: dy / len * speed,
+    r: 12 + rand() * 14,
     rot: rand() * Math.PI * 2,
-  });
+    vr: (rand() - 0.5) * 2,
+  };
 }
 
+// A star sits on the ring, kept a little away from the rocket so the
+// player has to fly to it.
 function spawnStar() {
-  state.pickups.push({ angle: rand() * Math.PI * 2, r: ORBIT_R, pulse: rand() * Math.PI * 2 });
+  let a;
+  do {
+    a = rand() * Math.PI * 2;
+  } while (Math.abs(angDiff(a, angle)) < 0.7);
+  return { a, bob: rand() * Math.PI * 2 };
 }
 
 function rocketPos() {
-  return { x: CX + Math.cos(state.angle) * ORBIT_R, y: CY + Math.sin(state.angle) * ORBIT_R };
+  return { x: CX + Math.cos(angle) * ORBIT_R, y: CY + Math.sin(angle) * ORBIT_R };
 }
 
+function updateHud() {
+  scoreEl.textContent = "SCORE " + score;
+  livesEl.textContent = "♥".repeat(Math.max(0, lives)) + "♡".repeat(Math.max(0, 3 - lives));
+}
+
+// The one button: flip the orbit direction. From the title screen or the
+// game-over screen it starts a fresh run instead.
 function flip() {
-  if (state.mode === 'title') { state.mode = 'playing'; return; }
-  if (state.mode === 'over') { reset(); state.mode = 'playing'; return; }
-  state.dir *= -1;
+  if (mode === "ready" || mode === "over") { reset(); return; }
+  if (flipCooldown > 0) return;
+  direction = -direction;
+  flipCooldown = 0.15;
 }
 
 function reset() {
-  state.angle = -Math.PI / 2;
-  state.dir = 1;
-  state.score = 0;
-  state.lives = 3;
-  state.time = 0;
-  state.invuln = 0;
-  state.asteroids = [];
-  state.pickups = [];
-  state.spawnT = 0;
-  state.starT = 0;
-  state.flashes = [];
-  spawnStar();
-}
-
-function hit() {
-  if (state.invuln > 0) return;
-  state.lives -= 1;
-  state.invuln = 2.0;
-  const p = rocketPos();
-  state.flashes.push({ x: p.x, y: p.y, t: 0 });
-  if (state.lives <= 0) state.mode = 'over';
+  angle = -Math.PI / 2;
+  direction = 1;
+  score = 0;
+  lives = 3;
+  mode = "playing";
+  invuln = 0;
+  flipCooldown = 0;
+  elapsed = 0;
+  asteroids = [];
+  stars = [];
+  for (let i = 0; i < ASTEROID_COUNT; i++) asteroids.push(spawnAsteroid());
+  for (let i = 0; i < STAR_COUNT; i++) stars.push(spawnStar());
+  updateHud();
+  msgEl.style.display = "none";
 }
 
 function update(dt) {
-  if (state.mode !== 'playing') return;
-  state.time += dt;
-  if (state.invuln > 0) state.invuln -= dt;
-  state.angle += state.dir * state.speed * dt;
-  state.spawnT -= dt;
-  state.starT -= dt;
-  if (state.spawnT <= 0) { spawnAsteroid(); state.spawnT = 0.9 + rand() * 0.9; }
-  if (state.starT <= 0) { spawnStar(); state.starT = 1.4 + rand() * 1.2; }
+  elapsed += dt;
+  invuln = Math.max(0, invuln - dt);
+  flipCooldown = Math.max(0, flipCooldown - dt);
 
-  const rp = rocketPos();
-  for (const a of state.asteroids) {
-    a.r += a.vr * dt;
-    a.rot += a.spin * dt;
-    const ax = CX + Math.cos(a.angle) * a.r;
-    const ay = CY + Math.sin(a.angle) * a.r;
-    const d = Math.hypot(ax - rp.x, ay - rp.y);
-    if (d < a.size + 14) hit();
-  }
-  state.asteroids = state.asteroids.filter((a) => a.r > 40 && a.r < 900);
-  for (const s of state.pickups) {
-    s.pulse += dt * 4;
-    if (Math.abs(angDiff(s.angle, state.angle)) < 0.10) {
-      state.score += 1;
-      s.taken = true;
+  angle += direction * ANGULAR_SPEED * dt;
+
+  // Rocks drift straight; one that leaves the field comes back from a new edge.
+  for (let i = 0; i < asteroids.length; i++) {
+    const a = asteroids[i];
+    a.x += a.vx * dt;
+    a.y += a.vy * dt;
+    a.rot += a.vr * dt;
+    if (a.x < -60 || a.x > W + 60 || a.y < -60 || a.y > H + 60) {
+      asteroids[i] = spawnAsteroid();
     }
   }
-  state.pickups = state.pickups.filter((s) => !s.taken);
-  for (const f of state.flashes) f.t += dt;
-  state.flashes = state.flashes.filter((f) => f.t < 0.6);
+
+  // Stars bob on the ring; flying through one collects it and spawns another.
+  const rp = rocketPos();
+  for (let i = 0; i < stars.length; i++) {
+    const s = stars[i];
+    s.bob += dt * 2;
+    const sx = CX + Math.cos(s.a) * ORBIT_R;
+    const sy = CY + Math.sin(s.a) * ORBIT_R;
+    if (Math.hypot(sx - rp.x, sy - rp.y) < 26) {
+      score += 1;
+      stars[i] = spawnStar();
+      updateHud();
+    }
+  }
+
+  // A hit costs one life and briefly shields the rocket. Three hits end it.
+  if (invuln <= 0) {
+    for (const a of asteroids) {
+      if (Math.hypot(a.x - rp.x, a.y - rp.y) < a.r + ROCKET_R - 2) {
+        lives -= 1;
+        updateHud();
+        if (lives <= 0) {
+          mode = "over";
+          msgEl.innerHTML = "<h1>GAME OVER</h1><p>You scored " + score + " stars.</p><p>Press SPACE, click, or tap FLIP to fly again.</p>";
+          msgEl.style.display = "flex";
+        } else {
+          invuln = 2;
+        }
+        break;
+      }
+    }
+  }
 
   if (AUTO) autopilot();
 }
 
+// Hands-free play: look a short way ahead on the ring and flip when a rock
+// is sitting in the rocket's path.
 function autopilot() {
-  // Flip when an asteroid is closing on the ring just ahead of the rocket.
-  const rp = rocketPos();
-  let danger = null;
-  let dangerScore = Infinity;
-  for (const a of state.asteroids) {
-    const ahead = angDiff(a.angle, state.angle) * state.dir;
-    if (ahead > 0.05 && ahead < 1.1) {
-      const ringGap = Math.abs(a.r - ORBIT_R);
-      const score = ahead * 220 + ringGap;
-      if (score < dangerScore) { dangerScore = score; danger = a; }
+  if (flipCooldown > 0) return;
+  const ahead = angle + direction * ANGULAR_SPEED * 0.7;
+  const px = CX + Math.cos(ahead) * ORBIT_R;
+  const py = CY + Math.sin(ahead) * ORBIT_R;
+  for (const a of asteroids) {
+    if (Math.hypot(a.x - px, a.y - py) < a.r + 46) {
+      direction = -direction;
+      flipCooldown = 0.5;
+      return;
     }
   }
-  if (danger && Math.abs(danger.r - ORBIT_R) < 150) {
-    state.dir *= -1;
-    return;
-  }
-  // Otherwise drift toward the nearest star.
-  let best = null;
-  let bestD = Infinity;
-  for (const s of state.pickups) {
-    const d = Math.abs(angDiff(s.angle, state.angle));
-    if (d < bestD) { bestD = d; best = s; }
-  }
-  if (best && bestD > 0.25 && angDiff(best.angle, state.angle) * state.dir < 0) {
-    state.dir *= -1;
-  }
 }
 
-function drawPlanet() {
-  const g = ctx.createRadialGradient(CX - 50, CY - 60, 30, CX, CY, PLANET_R);
-  g.addColorStop(0, '#7dd3fc');
-  g.addColorStop(0.45, '#2563eb');
-  g.addColorStop(1, '#1e1b4b');
-  ctx.fillStyle = g;
-  ctx.beginPath();
-  ctx.arc(CX, CY, PLANET_R, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(125, 211, 252, 0.5)';
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.arc(CX, CY, PLANET_R, 0, Math.PI * 2);
-  ctx.stroke();
-  // Orbit ring.
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
-  ctx.lineWidth = 2;
-  ctx.setLineDash([4, 14]);
-  ctx.beginPath();
-  ctx.arc(CX, CY, ORBIT_R, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.setLineDash([]);
-}
-
-function drawRocket() {
-  const p = rocketPos();
-  const heading = state.angle + (state.dir > 0 ? Math.PI / 2 : -Math.PI / 2);
-  ctx.save();
-  ctx.translate(p.x, p.y);
-  ctx.rotate(heading);
-  if (state.invuln > 0 && Math.floor(state.time * 12) % 2 === 0) ctx.globalAlpha = 0.35;
-  ctx.fillStyle = '#f8fafc';
-  ctx.beginPath();
-  ctx.moveTo(26, 0);
-  ctx.lineTo(-16, -13);
-  ctx.lineTo(-8, 0);
-  ctx.lineTo(-16, 13);
-  ctx.closePath();
-  ctx.fill();
-  ctx.fillStyle = '#f97316';
-  ctx.beginPath();
-  ctx.moveTo(-8, 0);
-  ctx.lineTo(-24 - Math.random() * 10, -7);
-  ctx.lineTo(-24 - Math.random() * 10, 7);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-}
-
-function drawAsteroid(a) {
-  const x = CX + Math.cos(a.angle) * a.r;
-  const y = CY + Math.sin(a.angle) * a.r;
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.rotate(a.rot);
-  ctx.fillStyle = '#78716c';
-  ctx.beginPath();
-  for (let i = 0; i < 8; i++) {
-    const an = (i / 8) * Math.PI * 2;
-    const rr = a.size * (0.8 + 0.25 * Math.sin(i * 2.7 + a.rot));
-    if (i === 0) ctx.moveTo(Math.cos(an) * rr, Math.sin(an) * rr);
-    else ctx.lineTo(Math.cos(an) * rr, Math.sin(an) * rr);
-  }
-  ctx.closePath();
-  ctx.fill();
-  ctx.strokeStyle = '#44403c';
-  ctx.lineWidth = 3;
-  ctx.stroke();
-  ctx.restore();
-}
-
-function drawStar(s) {
-  const x = CX + Math.cos(s.angle) * s.r;
-  const y = CY + Math.sin(s.angle) * s.r;
-  const r = 13 + Math.sin(s.pulse) * 4;
-  ctx.fillStyle = '#facc15';
+// A five-pointed star, drawn with alternating outer and inner radii.
+function drawStar(x, y, r, color) {
+  ctx.fillStyle = color;
   ctx.beginPath();
   for (let i = 0; i < 10; i++) {
-    const an = (i / 10) * Math.PI * 2 - Math.PI / 2;
     const rr = i % 2 === 0 ? r : r * 0.45;
-    if (i === 0) ctx.moveTo(x + Math.cos(an) * rr, y + Math.sin(an) * rr);
-    else ctx.lineTo(x + Math.cos(an) * rr, y + Math.sin(an) * rr);
+    const a = -Math.PI / 2 + i * Math.PI / 5;
+    const px = x + Math.cos(a) * rr;
+    const py = y + Math.sin(a) * rr;
+    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
   }
   ctx.closePath();
   ctx.fill();
 }
 
-function drawText(text, x, y, size, color, weight) {
-  ctx.font = `${weight || 700} ${size}px system-ui, sans-serif`;
-  ctx.fillStyle = color;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(text, x, y);
-}
-
-function draw() {
-  ctx.fillStyle = '#050510';
+function draw(t) {
+  // Deep-space backdrop with twinkling stars.
+  ctx.fillStyle = "#070718";
   ctx.fillRect(0, 0, W, H);
-  const t = performance.now() / 1000;
-  for (const s of stars) {
-    ctx.globalAlpha = 0.35 + 0.3 * Math.sin(t * 1.5 + s.tw);
-    ctx.fillStyle = '#e2e8f0';
+  for (const s of bgStars) {
+    ctx.globalAlpha = 0.35 + 0.35 * Math.sin(t / 500 + s.tw);
+    ctx.fillStyle = "#cdd6ff";
     ctx.beginPath();
     ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
     ctx.fill();
   }
   ctx.globalAlpha = 1;
-  drawPlanet();
-  for (const s of state.pickups) drawStar(s);
-  for (const a of state.asteroids) drawAsteroid(a);
-  for (const f of state.flashes) {
-    ctx.globalAlpha = 1 - f.t / 0.6;
-    ctx.strokeStyle = '#ef4444';
-    ctx.lineWidth = 6;
+
+  // The planet at the centre of the ring.
+  const g = ctx.createRadialGradient(CX - 18, CY - 22, 8, CX, CY, 74);
+  g.addColorStop(0, "#7fd4ff");
+  g.addColorStop(0.55, "#2f7fd0");
+  g.addColorStop(1, "#173a6e");
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(CX, CY, 74, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "rgba(255,255,255,0.14)";
+  ctx.beginPath(); ctx.arc(CX - 24, CY - 12, 12, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(CX + 18, CY + 20, 8, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(CX + 26, CY - 26, 6, 0, Math.PI * 2); ctx.fill();
+
+  // The dashed orbit ring the rocket flies on.
+  ctx.strokeStyle = "rgba(205,214,255,0.35)";
+  ctx.lineWidth = 2;
+  ctx.setLineDash([8, 10]);
+  ctx.beginPath();
+  ctx.arc(CX, CY, ORBIT_R, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Stars waiting on the ring.
+  for (const s of stars) {
+    const sx = CX + Math.cos(s.a) * ORBIT_R;
+    const sy = CY + Math.sin(s.a) * ORBIT_R + Math.sin(s.bob) * 3;
+    drawStar(sx, sy, 11, "#ffd23f");
+  }
+
+  // Asteroids: grey, cratered, slowly tumbling.
+  for (const a of asteroids) {
+    ctx.save();
+    ctx.translate(a.x, a.y);
+    ctx.rotate(a.rot);
+    ctx.fillStyle = "#8a8f9e";
     ctx.beginPath();
-    ctx.arc(f.x, f.y, 20 + f.t * 90, 0, Math.PI * 2);
-    ctx.stroke();
+    ctx.moveTo(-a.r, -a.r * 0.4);
+    ctx.lineTo(-a.r * 0.5, -a.r);
+    ctx.lineTo(a.r * 0.6, -a.r * 0.7);
+    ctx.lineTo(a.r, 0);
+    ctx.lineTo(a.r * 0.5, a.r * 0.8);
+    ctx.lineTo(-a.r * 0.4, a.r);
+    ctx.lineTo(-a.r, a.r * 0.4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = "rgba(0,0,0,0.25)";
+    ctx.beginPath(); ctx.arc(-a.r * 0.3, -a.r * 0.2, a.r * 0.22, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(a.r * 0.35, a.r * 0.3, a.r * 0.16, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
   }
-  ctx.globalAlpha = 1;
-  if (state.mode !== 'title') drawRocket();
 
-  // HUD.
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'top';
-  ctx.font = '700 44px system-ui, sans-serif';
-  ctx.fillStyle = '#f8fafc';
-  ctx.fillText('SCORE ' + state.score, 60, 48);
-  ctx.fillStyle = '#f87171';
-  ctx.fillText('♥'.repeat(Math.max(0, state.lives)) + '♡'.repeat(Math.max(0, 3 - state.lives)), 60, 104);
-  ctx.textAlign = 'right';
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = '600 34px system-ui, sans-serif';
-  ctx.fillText(state.time.toFixed(1) + 's', W - 60, 52);
-
-  if (state.mode === 'title') {
-    ctx.fillStyle = 'rgba(5, 5, 16, 0.55)';
-    ctx.fillRect(0, 0, W, H);
-    drawText('ONE-BUTTON ORBIT', W / 2, 300, 110, '#f8fafc', 800);
-    drawText('a tiny game built from one prompt', W / 2, 400, 44, '#7dd3fc', 600);
-    drawText('SPACE / CLICK / TAP — flip orbit', W / 2, 540, 52, '#facc15', 700);
-    drawText('dodge the asteroids · grab the stars', W / 2, 610, 52, '#e2e8f0', 600);
-    drawText('press SPACE to start', W / 2, 760, 46, '#94a3b8', 600);
-  }
-  if (state.mode === 'over') {
-    ctx.fillStyle = 'rgba(5, 5, 16, 0.6)';
-    ctx.fillRect(0, 0, W, H);
-    drawText('GAME OVER', W / 2, 420, 110, '#f87171', 800);
-    drawText('score ' + state.score + ' · survived ' + state.time.toFixed(1) + 's', W / 2, 540, 52, '#f8fafc', 600);
-    drawText('press SPACE to play again', W / 2, 660, 46, '#94a3b8', 600);
+  // The rocket, nose along its direction of travel, blinking while shielded.
+  const rp = rocketPos();
+  if (!(invuln > 0 && Math.floor(elapsed * 10) % 2 === 0)) {
+    const heading = angle + direction * Math.PI / 2;
+    ctx.save();
+    ctx.translate(rp.x, rp.y);
+    ctx.rotate(heading);
+    ctx.fillStyle = "#ff5a3c";
+    ctx.beginPath();
+    ctx.moveTo(16, 0);
+    ctx.lineTo(-10, -9);
+    ctx.lineTo(-6, 0);
+    ctx.lineTo(-10, 9);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.arc(2, 0, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    // Engine flame, flickering as it burns.
+    const flame = 8 + Math.sin(t / 60) * 4;
+    ctx.fillStyle = "#ffb03a";
+    ctx.beginPath();
+    ctx.moveTo(-10, -4);
+    ctx.lineTo(-10 - flame, 0);
+    ctx.lineTo(-10, 4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
   }
 }
 
-let last = performance.now();
-function frame(now) {
-  const dt = Math.min(0.05, (now - last) / 1000);
-  last = now;
-  update(dt);
-  draw();
-  requestAnimationFrame(frame);
+let last = 0;
+function loop(ts) {
+  const dt = Math.min(0.05, (ts - last) / 1000 || 0);
+  last = ts;
+  if (mode === "playing") update(dt);
+  draw(ts);
+  requestAnimationFrame(loop);
 }
 
-window.addEventListener('keydown', (e) => {
-  if (e.code === 'Space' || e.code === 'Enter') { e.preventDefault(); flip(); }
-  if (e.code === 'KeyR' && state.mode === 'over') { reset(); state.mode = 'playing'; }
+// One button, three ways to press it: Space (or Up), click the canvas,
+// or tap the FLIP button.
+window.addEventListener("keydown", (e) => {
+  if (e.code === "Space" || e.code === "ArrowUp") {
+    e.preventDefault();
+    flip();
+  }
 });
-canvas.addEventListener('pointerdown', flip);
-reset();
-state.mode = 'title';
-if (AUTO) state.mode = 'playing';
-window.__ready = true;
-window.__state = state;
-requestAnimationFrame(frame);
+canvas.addEventListener("pointerdown", flip);
+flipBtn.addEventListener("click", flip);
+
+if (AUTO) reset();
+updateHud();
+requestAnimationFrame(loop);
 </script>
 </body>
 </html>
