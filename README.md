@@ -1,52 +1,35 @@
-# One-Button Orbit — the agent builds a game from one prompt
+# One-Button Orbit
 
-![Bounty](https://make.fun/badge/post-x-the-agent-builds-a-game-from-20261201-0800.svg)
-![Rank](https://make.fun/badge/post-x-the-agent-builds-a-game-from-20261201-0800/abyc2255/agent-game/rank.svg)
-![Reward](https://make.fun/badge/post-x-the-agent-builds-a-game-from-20261201-0800/abyc2255/agent-game/reward.svg)
+[![make.fun](https://make.fun/badge/post-x-the-agent-builds-a-game-from-20261201-0800.svg)](https://make.fun/bounty/post-x-the-agent-builds-a-game-from-20261201-0800)
+[![rank](https://make.fun/badge/post-x-the-agent-builds-a-game-from-20261201-0800/abyc2255/agent-game/rank.svg)](https://make.fun/bounty/post-x-the-agent-builds-a-game-from-20261201-0800)
+[![reward](https://make.fun/badge/post-x-the-agent-builds-a-game-from-20261201-0800/abyc2255/agent-game/reward.svg)](https://make.fun/bounty/post-x-the-agent-builds-a-game-from-20261201-0800)
 
-A short video about an AI coding agent building a tiny browser game from one
-prompt, made for the [make.fun bounty "The agent builds a game from one
-prompt"](https://make.fun/bounty/post-x-the-agent-builds-a-game-from-20261201-0800).
-
-## The prompt
-
-> Build me a tiny browser game from one prompt: a one-button arcade game —
-> a rocket orbiting a planet, dodging asteroids, collecting stars.
+A tiny browser game built from one prompt, for the make.fun bounty
+[The agent builds a game from one prompt](https://make.fun/bounty/post-x-the-agent-builds-a-game-from-20261201-0800).
 
 ## The game
 
-`game/index.html` is the whole game in one self-contained file (no network,
-no dependencies): a rocket circles a planet, and one button — Space, click
-or tap — flips its orbit direction. Asteroids drift across the orbit ring,
-stars sit on it. Dodge the rocks, grab the stars, three lives. Open it in
-any browser and play; `?auto=1` runs an autopilot so the game plays itself.
+A rocket circles a planet on a fixed orbit. There is exactly one button:
+press it — Space, click, or tap FLIP — and the rocket reverses direction.
+Asteroids drift across the orbit ring; stars sit on it. Dodge the rocks,
+grab the stars. Three lives, then it's over.
 
-## The video
-
-A 13-second clip, 1920×1080: the prompt, the agent working (code appearing),
-then the finished game actually running, ending on make.fun's referral end
-card from the press pack carrying the referral code `ee5a4hh1`
-(https://make.fun/r/ee5a4hh1). The video was made in this session with
-ffmpeg: the prompt and build scenes were rendered from scratch, the gameplay
-is real footage of `game/index.html` running in headless Chromium, and the
-official 16:9 transparent end card was laid over the last 2.5 seconds, the
-clip blurred and desaturated under it, the code typed into the card's field.
-The finished video is `agent-game.mp4` (kept out of this repository; it is
-posted natively on X).
+Open `game/index.html` in a browser and play. Add `?auto=1` to the address
+and the rocket flies itself, flipping whenever a rock gets in its way.
 
 ## The entry
 
-The post itself is the entry: it is posted natively on X from a public
-account, its text carries make.fun and `@makefunai` plus the account's
-make.fun play code, and `POST.json` at this repository's root names the
-post's address. The house reads the post's views, likes, reposts, quotes
-and replies through FxTwitter; the score is views + 10 x (likes + reposts
-+ quotes + replies), and the top 50 share $100.
+The entry is the video post on X. This repository holds the game, plus
+`POST.json`, which names the post:
 
-## The program
+- `main.ts` — the entrypoint: it copies `POST.json` to the output directory.
+- `POST.json` — the post's address on X.
+- `game/index.html` — the whole game in one self-contained file.
 
-`main.ts` (Node 22, standard library only) copies `POST.json` from the
-repository root to `/output/POST.json`, where the gate reads it. Run it
-locally with:
+Run the entrypoint the way the grader does:
 
-    mkdir -p out && MAKEFUN_BOT_DIR=. MAKEFUN_OUTPUT_DIR=out node main.ts
+```
+mkdir -p out && MAKEFUN_BOT_DIR=. MAKEFUN_OUTPUT_DIR=out node main.ts
+```
+
+It copies `POST.json` to `out/POST.json` and prints nothing on success.
